@@ -12,7 +12,7 @@ This script follows the GUI solve path without opening the GUI:
 5. Save only frequency-wavenumber data plus the initial material parameters.
 
 The SAFE solver itself starts from the first positive frequency point. With the
-default settings below, a nominal 0-200 kHz sweep is stored as 1, 2, ..., 200 kHz.
+default settings below, a nominal 0-200 kHz sweep is stored as 2, 4, ..., 200 kHz.
 The zero-frequency row is not solved because the existing solver requires a
 positive frequency grid for mode tracing.
 """
@@ -43,13 +43,13 @@ from safe_dispersion.solver import safe_run  # noqa: E402
 # User-editable defaults
 # ---------------------------------------------------------------------------
 
-NUM_SAMPLES = 100
+NUM_SAMPLES = 1000
 RNG_SEED = 20260604
 OUTPUT_DIR = PROJECT_ROOT / "outputs" / "random_laminate_dataset"
 
 FREQUENCY_START_KHZ = 0.0
 FREQUENCY_END_KHZ = 200.0
-FREQUENCY_STEP_KHZ = 1.0
+FREQUENCY_STEP_KHZ = 2.0
 DIRECTIONS_DEG = (0.0, 30.0, 60.0, 90.0)
 
 LAYER_COUNT_RANGE = (3, 10)
@@ -82,9 +82,10 @@ STIFFNESS_RANGES_GPA = {
     "C66": (1.0, 20.0),
 }
 
-MAX_MODES_TO_STORE = 12
+TARGET_MODE_LABELS = ("A0", "S0")
+MAX_MODES_TO_STORE = len(TARGET_MODE_LABELS)
 DIRECTION_WORKERS = max(1, min(4, os.cpu_count() or 1))
-WRITE_CURVES_CSV = True
+WRITE_CURVES_CSV = False
 CHECKPOINT_EVERY = 10
 
 ENFORCE_POSITIVE_DEFINITE_STIFFNESS = True
@@ -109,6 +110,7 @@ class DatasetSettings:
     stiffness_order: tuple[str, ...]
     stiffness_ranges_gpa: dict[str, tuple[float, float]]
     max_modes_to_store: int
+    target_mode_labels: tuple[str, ...]
     direction_workers: int
     write_curves_csv: bool
     checkpoint_every: int
@@ -297,16 +299,57 @@ def extract_wavenumber_tensor(result: dict, settings: DatasetSettings) -> tuple[
         display_freq_khz = np.asarray(display["frequency_vector_hz"], dtype=float).reshape(-1) / 1e3
         if display_freq_khz.shape != raw_freq_khz.shape or not np.allclose(display_freq_khz, raw_freq_khz):
             raise ValueError("All direction results must share the same frequency vector.")
-        direction_wave = np.real(np.asarray(display["wave_number_rad_per_m"], dtype=np.complex128))
-        direction_wave = direction_wave[keep, :]
-        mode_count = min(direction_wave.shape[1], settings.max_modes_to_store)
-        if mode_count:
-            wave[direction_id, :, :mode_count] = direction_wave[:, :mode_count]
-            mask[direction_id, :, :mode_count] = np.isfinite(direction_wave[:, :mode_count])
+        direction_wave = np.real(np.asarray(display["wave_number_rad_per_m"], dtype=np.complex128))[keep, :]
+        used_modes: set[int] = set()
+        for target_id, target_label in enumerate(settings.target_mode_labels[: settings.max_modes_to_store]):
+            source_id = select_mode_index(display, str(target_label), keep, used_modes)
+            if source_id is None or source_id >= direction_wave.shape[1]:
+                continue
+            used_modes.add(source_id)
+            wave[direction_id, :, target_id] = direction_wave[:, source_id]
+            mask[direction_id, :, target_id] = np.isfinite(direction_wave[:, source_id])
+
+        if not settings.target_mode_labels:
+            mode_count = min(direction_wave.shape[1], settings.max_modes_to_store)
+            if mode_count:
+                wave[direction_id, :, :mode_count] = direction_wave[:, :mode_count]
+                mask[direction_id, :, :mode_count] = np.isfinite(direction_wave[:, :mode_count])
 
     if not np.any(mask):
         raise ValueError("SAFE solve returned no finite wavenumber points.")
     return freq_khz, wave, mask
+
+
+def select_mode_index(display: dict, target_label: str, keep: np.ndarray, used_modes: set[int]) -> int | None:
+    """Select the numerical SAFE mode column for a target label such as A0 or S0."""
+
+    target = normalized_mode_label(target_label)
+    labels = np.asarray(display.get("mode_labels", []), dtype=object).reshape(-1)
+    for mode_id, label in enumerate(labels):
+        if mode_id not in used_modes and normalized_mode_label(label) == target:
+            return int(mode_id)
+
+    point_labels = display.get("mode_point_labels")
+    if point_labels is not None:
+        point_arr = np.asarray(point_labels, dtype=object)
+        if point_arr.ndim == 2 and point_arr.shape[0] == keep.size:
+            point_arr = point_arr[keep, :]
+            scores = []
+            for mode_id in range(point_arr.shape[1]):
+                if mode_id in used_modes:
+                    continue
+                labels_for_mode = [normalized_mode_label(value).rstrip("B") for value in point_arr[:, mode_id]]
+                scores.append((labels_for_mode.count(target), mode_id))
+            if scores:
+                score, mode_id = max(scores, key=lambda item: (item[0], -item[1]))
+                if score > 0:
+                    return int(mode_id)
+
+    return None
+
+
+def normalized_mode_label(value: Any) -> str:
+    return str(value).strip().upper()
 
 
 def padded_stack(stack: np.ndarray, max_layers: int) -> np.ndarray:
@@ -366,6 +409,7 @@ def save_npz(
         directions_deg=np.asarray(settings.directions_deg, dtype=np.float64),
         wave_number_rad_per_m=np.asarray(wave_numbers[:completed], dtype=np.float64),
         valid_mask=np.asarray(valid_mask[:completed], dtype=bool),
+        mode_labels=np.asarray(settings.target_mode_labels, dtype=object),
         stiffness_gpa=np.asarray(stiffness_vectors[:completed], dtype=np.float64),
         stiffness_order=np.asarray(settings.stiffness_order, dtype=object),
         density_kg_m3=np.asarray(density[:completed], dtype=np.float64),
@@ -386,6 +430,7 @@ def write_curves_csv(
     path: Path,
     frequency_khz: np.ndarray,
     directions_deg: tuple[float, ...],
+    mode_labels: tuple[str, ...],
     wave_numbers: np.ndarray,
     valid_mask: np.ndarray,
     completed: int,
@@ -401,6 +446,7 @@ def write_curves_csv(
                 "direction_deg",
                 "frequency_khz",
                 "mode_id",
+                "mode_label",
                 "wave_number_rad_per_m",
                 "valid",
             ],
@@ -418,6 +464,7 @@ def write_curves_csv(
                                 "direction_deg": float(direction_deg),
                                 "frequency_khz": float(freq),
                                 "mode_id": mode_id + 1,
+                                "mode_label": str(mode_labels[mode_id]) if mode_id < len(mode_labels) else "",
                                 "wave_number_rad_per_m": float(value) if np.isfinite(value) else "",
                                 "valid": is_valid,
                             }
@@ -494,7 +541,11 @@ def generate_dataset(settings: DatasetSettings) -> None:
                         valid_mask = valid_mask[:, :, :actual_freq_count, :]
                 elif not np.allclose(frequency_khz, freq):
                     raise ValueError("Frequency vector changed between samples.")
-                if not all(np.any(mask[direction_id]) for direction_id in range(n_dir)):
+                if settings.target_mode_labels:
+                    required_modes = min(len(settings.target_mode_labels), settings.max_modes_to_store)
+                    if not all(np.any(mask[direction_id, :, mode_id]) for direction_id in range(n_dir) for mode_id in range(required_modes)):
+                        raise ValueError("At least one direction is missing finite A0/S0 wavenumber points.")
+                elif not all(np.any(mask[direction_id]) for direction_id in range(n_dir)):
                     raise ValueError("At least one direction has no finite wavenumber points.")
             except Exception as exc:
                 print(
@@ -559,7 +610,15 @@ def generate_dataset(settings: DatasetSettings) -> None:
     write_metadata_jsonl(metadata_path, records)
     write_dataset_info(info_path, settings, completed, frequency_khz)
     if settings.write_curves_csv:
-        write_curves_csv(curves_path, frequency_khz, settings.directions_deg, wave_numbers, valid_mask, completed)
+        write_curves_csv(
+            curves_path,
+            frequency_khz,
+            settings.directions_deg,
+            settings.target_mode_labels,
+            wave_numbers,
+            valid_mask,
+            completed,
+        )
 
     print("Dataset generation complete:")
     print(f"  NPZ:      {npz_path}")
@@ -577,8 +636,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--freq-start-khz", type=float, default=FREQUENCY_START_KHZ, help="Stored frequency lower bound.")
     parser.add_argument("--freq-end-khz", type=float, default=FREQUENCY_END_KHZ, help="SAFE frequency upper bound.")
     parser.add_argument("--freq-step-khz", type=float, default=FREQUENCY_STEP_KHZ, help="SAFE frequency step.")
-    parser.add_argument("--max-modes", type=int, default=MAX_MODES_TO_STORE, help="Number of traced modes stored per direction.")
+    parser.add_argument("--max-modes", type=int, default=MAX_MODES_TO_STORE, help="Maximum number of target modes stored per direction.")
     parser.add_argument("--workers", type=int, default=DIRECTION_WORKERS, help="Direction workers passed to safe_run.")
+    parser.add_argument("--curves-csv", action="store_true", help="Write the optional long curves CSV.")
     parser.add_argument("--no-curves-csv", action="store_true", help="Do not write the long curves CSV.")
     parser.add_argument("--no-spd-check", action="store_true", help="Disable positive-definite stiffness rejection.")
     parser.add_argument("--checkpoint-every", type=int, default=CHECKPOINT_EVERY, help="Save NPZ checkpoint every N samples.")
@@ -592,6 +652,7 @@ def settings_from_args(args: argparse.Namespace) -> DatasetSettings:
         raise ValueError("Frequency end must be greater than a positive frequency step.")
     if args.max_modes < 1:
         raise ValueError("--max-modes must be positive.")
+    target_mode_labels = tuple(TARGET_MODE_LABELS[: min(int(args.max_modes), len(TARGET_MODE_LABELS))])
     return DatasetSettings(
         num_samples=int(args.samples),
         rng_seed=int(args.seed),
@@ -607,9 +668,10 @@ def settings_from_args(args: argparse.Namespace) -> DatasetSettings:
         symmetric_preset_names=tuple(SYMMETRIC_PRESET_NAMES),
         stiffness_order=tuple(STIFFNESS_ORDER),
         stiffness_ranges_gpa={name: tuple(float(x) for x in bounds) for name, bounds in STIFFNESS_RANGES_GPA.items()},
-        max_modes_to_store=int(args.max_modes),
+        max_modes_to_store=len(target_mode_labels),
+        target_mode_labels=target_mode_labels,
         direction_workers=max(1, int(args.workers)),
-        write_curves_csv=not bool(args.no_curves_csv),
+        write_curves_csv=bool(args.curves_csv) and not bool(args.no_curves_csv),
         checkpoint_every=int(args.checkpoint_every),
         enforce_positive_definite_stiffness=not bool(args.no_spd_check),
         max_stiffness_attempts=int(MAX_STIFFNESS_ATTEMPTS),

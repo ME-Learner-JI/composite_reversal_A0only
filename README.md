@@ -27,20 +27,24 @@ By default this writes:
 - `outputs/random_laminate_dataset/random_laminate_dataset.npz`
 - `outputs/random_laminate_dataset/random_laminate_metadata.jsonl`
 - `outputs/random_laminate_dataset/random_laminate_dataset_info.json`
-- `outputs/random_laminate_dataset/random_laminate_curves.csv`
+- optional `outputs/random_laminate_dataset/random_laminate_curves.csv` when
+  `--curves-csv` is passed
 
 Default dataset settings:
 
-- 100 successful random samples
+- 1000 successful random samples
 - directions: `0, 30, 60, 90` degrees
-- frequency grid: `1..200 kHz`
-- up to 12 modes per direction
+- nominal frequency range: `0..200 kHz`
+- stored frequency grid: `2, 4, ..., 200 kHz` because the SAFE solver skips
+  the zero-frequency point
+- stored modes per direction: `A0, S0`
+- default `wave_number_rad_per_m` shape: `(1000, 4, 100, 2)`
 - target stiffness order:
   `C11, C12, C13, C22, C23, C33, C44, C55, C66`
 
 The generated `.npz` contains `wave_number_rad_per_m`, `valid_mask`,
-`stiffness_gpa`, `frequency_khz`, `directions_deg`, laminate stack metadata, and
-density values.
+`mode_labels`, `stiffness_gpa`, `frequency_khz`, `directions_deg`, laminate stack
+metadata, and density values.
 
 For a quick smoke dataset:
 

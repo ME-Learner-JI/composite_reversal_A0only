@@ -26,6 +26,72 @@ class RandomLaminateDatasetGeneratorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.generator = load_generator_module()
 
+    def test_default_settings_generate_1000_four_direction_a0_s0_samples(self):
+        gen = self.generator
+        args = gen.build_arg_parser().parse_args([])
+        settings = gen.settings_from_args(args)
+
+        self.assertEqual(settings.num_samples, 1000)
+        self.assertEqual(settings.frequency_start_khz, 0.0)
+        self.assertEqual(settings.frequency_end_khz, 200.0)
+        self.assertEqual(settings.frequency_step_khz, 2.0)
+        self.assertEqual(settings.directions_deg, (0.0, 30.0, 60.0, 90.0))
+        self.assertEqual(settings.target_mode_labels, ("A0", "S0"))
+        self.assertEqual(settings.max_modes_to_store, 2)
+        self.assertFalse(settings.write_curves_csv)
+
+    def test_extract_wavenumber_tensor_selects_a0_s0_by_mode_labels(self):
+        gen = self.generator
+        settings = gen.DatasetSettings(
+            num_samples=1,
+            rng_seed=123,
+            output_dir="unused",
+            frequency_start_khz=0.0,
+            frequency_end_khz=6.0,
+            frequency_step_khz=2.0,
+            directions_deg=(0.0, 30.0, 60.0, 90.0),
+            layer_count_range=(3, 10),
+            ply_thickness_range_mm=(0.1, 0.2),
+            density_range_kg_m3=(1300.0, 2000.0),
+            elements_per_layer=1,
+            symmetric_preset_names=tuple(gen.SYMMETRIC_PRESET_NAMES),
+            stiffness_order=tuple(gen.STIFFNESS_ORDER),
+            stiffness_ranges_gpa={name: tuple(bounds) for name, bounds in gen.STIFFNESS_RANGES_GPA.items()},
+            max_modes_to_store=2,
+            target_mode_labels=("A0", "S0"),
+            direction_workers=1,
+            write_curves_csv=False,
+            checkpoint_every=0,
+            enforce_positive_definite_stiffness=True,
+            max_stiffness_attempts=10000,
+            max_solver_attempts_per_sample=1,
+        )
+        freq_hz = np.array([2000.0, 4000.0, 6000.0])
+        directional = []
+        for direction in settings.directions_deg:
+            directional.append(
+                {
+                    "direction_deg": direction,
+                    "frequency_vector_hz": freq_hz,
+                    "wave_number_rad_per_m": np.array(
+                        [
+                            [101.0 + direction, 201.0 + direction, 301.0 + direction],
+                            [102.0 + direction, 202.0 + direction, 302.0 + direction],
+                            [103.0 + direction, 203.0 + direction, 303.0 + direction],
+                        ]
+                    ),
+                    "mode_labels": np.array(["S0", "SH0", "A0"], dtype=object),
+                }
+            )
+
+        freq_khz, wave, mask = gen.extract_wavenumber_tensor({"directional_results": directional}, settings)
+
+        np.testing.assert_allclose(freq_khz, [2.0, 4.0, 6.0])
+        self.assertEqual(wave.shape, (4, 3, 2))
+        self.assertTrue(mask.all())
+        np.testing.assert_allclose(wave[0, :, 0], [301.0, 302.0, 303.0])
+        np.testing.assert_allclose(wave[0, :, 1], [101.0, 102.0, 103.0])
+
     def test_stiffness_sampling_respects_ranges_and_positive_definite_check(self):
         gen = self.generator
         settings = gen.DatasetSettings(
@@ -44,6 +110,7 @@ class RandomLaminateDatasetGeneratorTests(unittest.TestCase):
             stiffness_order=tuple(gen.STIFFNESS_ORDER),
             stiffness_ranges_gpa={name: tuple(bounds) for name, bounds in gen.STIFFNESS_RANGES_GPA.items()},
             max_modes_to_store=12,
+            target_mode_labels=tuple(gen.TARGET_MODE_LABELS),
             direction_workers=1,
             write_curves_csv=False,
             checkpoint_every=0,
@@ -78,6 +145,7 @@ class RandomLaminateDatasetGeneratorTests(unittest.TestCase):
             stiffness_order=tuple(gen.STIFFNESS_ORDER),
             stiffness_ranges_gpa={name: tuple(bounds) for name, bounds in gen.STIFFNESS_RANGES_GPA.items()},
             max_modes_to_store=12,
+            target_mode_labels=tuple(gen.TARGET_MODE_LABELS),
             direction_workers=1,
             write_curves_csv=False,
             checkpoint_every=0,
