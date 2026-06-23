@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Local/editor metadata
+.DS_Store
+.vscode/
+.idea/
+.cursorindexingignore
+.obsidian/
+.specstory/
+.claude/
+
+# Runtime outputs and generated datasets
+/outputs/*
+!/outputs/.gitkeep
+*.npz
+*.npy
+*.mat
+*.csv
+*.png
+*.jpg
+*.jpeg
+*.pdf
+*.docx
+
+# Environment folders
+.venv/
+venv/
+env/
