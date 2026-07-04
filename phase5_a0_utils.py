@@ -114,6 +114,34 @@ def angular_fourier_coefficients(k_values: np.ndarray, directions_deg: Sequence[
     return coeff.astype(float)
 
 
+def angular_anisotropy_stats(k_values: np.ndarray, directions_deg: Sequence[float]) -> np.ndarray:
+    """Summarize directional A0 anisotropy as [N, F, 5] statistics.
+
+    Columns are range over theta, std over theta, k0-k90, k15-k75, and
+    k30-k60. Missing requested direction pairs are returned as NaN columns.
+    """
+
+    k = np.asarray(k_values, dtype=float)
+    if k.ndim != 4:
+        raise ValueError("k_values must have shape [N, D, F, M].")
+    values = k[..., 0]
+    directions = np.asarray(directions_deg, dtype=float).reshape(-1)
+    stats = np.full((values.shape[0], values.shape[2], 5), np.nan, dtype=float)
+    stats[:, :, 0] = np.nanmax(values, axis=1) - np.nanmin(values, axis=1)
+    stats[:, :, 1] = np.nanstd(values, axis=1)
+
+    def find_dir(target: float) -> int | None:
+        hits = np.where(np.isclose(directions, float(target), atol=1e-9, rtol=0.0))[0]
+        return int(hits[0]) if hits.size else None
+
+    for col, (left, right) in enumerate(((0.0, 90.0), (15.0, 75.0), (30.0, 60.0)), start=2):
+        left_id = find_dir(left)
+        right_id = find_dir(right)
+        if left_id is not None and right_id is not None:
+            stats[:, :, col] = values[:, left_id, :] - values[:, right_id, :]
+    return stats.astype(float)
+
+
 def compute_a0_features(
     frequency_khz: Sequence[float],
     directions_deg: Sequence[float],
@@ -143,6 +171,7 @@ def compute_a0_features(
     direction_mean = np.nanmean(clean, axis=1, keepdims=True)
     direction_residual = clean - direction_mean
     coeff = angular_fourier_coefficients(np.where(np.isfinite(clean), clean, direction_mean), directions_deg)
+    anisotropy = angular_anisotropy_stats(np.where(np.isfinite(clean), clean, direction_mean), directions_deg)
     rho = np.asarray(density_kg_m3, dtype=float).reshape(-1, 1, 1, 1)
     h = total_thickness_m(stack, layer_count).reshape(-1, 1, 1, 1)
     d_eff = rho * h * omega**2 / np.maximum(np.abs(clean) ** 4, 1e-24)
@@ -155,6 +184,7 @@ def compute_a0_features(
         "direction_residual": np.nan_to_num(direction_residual, nan=np.nan, posinf=np.nan, neginf=np.nan),
         "fourier_coefficients": coeff,
         "D_eff": np.nan_to_num(d_eff, nan=np.nan, posinf=np.nan, neginf=np.nan),
+        "angular_anisotropy_stats": np.nan_to_num(anisotropy, nan=np.nan, posinf=np.nan, neginf=np.nan),
     }
     return outputs
 
