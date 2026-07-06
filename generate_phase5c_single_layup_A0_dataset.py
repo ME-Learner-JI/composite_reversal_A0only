@@ -391,8 +391,9 @@ def generate_single_layup_dataset(
     seed: int = 20260624,
     density_kg_m3: float = 1550.0,
     checkpoint_every: int = 10,
-    run_finite_difference: bool = True,
+    run_finite_difference: bool = False,
     finite_difference_samples: int = 24,
+    rebuild_derived: bool = False,
 ) -> dict[str, Any]:
     root = Path(out_dir)
     data_dir = root / "data"
@@ -415,6 +416,13 @@ def generate_single_layup_dataset(
 
     data_path = data_dir / "single_layup_A0_D7_dataset.npz"
     plan_path = data_dir / "single_layup_material_plan.npz"
+    derived_paths = (
+        feature_dir / "single_layup_A0_features.npz",
+        target_dir / "single_layup_targets.npz",
+        split_dir / "single_layup_splits.json",
+        data_dir / "single_layup_A0_quality_report.json",
+        feature_dir / "feature_quality_report.json",
+    )
     if resume and plan_path.exists():
         plan = _load_material_plan(plan_path)
     else:
@@ -422,16 +430,26 @@ def generate_single_layup_dataset(
         _save_material_plan(plan_path, plan)
 
     partial = _load_partial_dataset(data_path) if resume else None
+    dataset_complete = False
     if partial is not None:
         completed, wave, mask = partial
-        if completed >= int(samples) and np.all(np.isfinite(wave[:samples])):
-            return {"dataset": str(data_path), "samples": int(samples), "skipped_existing": True}
+        dataset_complete = bool(completed >= int(samples) and np.all(np.isfinite(wave[:samples])))
+        if dataset_complete and all(path.exists() for path in derived_paths) and not bool(rebuild_derived):
+            return {
+                "dataset": str(data_path),
+                "samples": int(samples),
+                "skipped_existing": True,
+                "derived_existing": True,
+                "finite_difference": {"status": "not_requested"},
+            }
     else:
         completed = 0
         wave = np.full((int(samples), len(directions_arr), len(freq), 1), np.nan, dtype=float)
         mask = np.zeros_like(wave, dtype=bool)
 
-    if mock_safe:
+    if dataset_complete:
+        completed = int(samples)
+    elif mock_safe:
         wave[:, :, :, :], mask[:, :, :, :] = mock_single_layup_a0_wave(np.asarray(plan["stiffness_gpa"], dtype=float), directions_arr, freq)
         completed = int(samples)
     else:
@@ -504,6 +522,7 @@ def generate_single_layup_dataset(
             density_kg_m3=np.asarray(plan["density_kg_m3"], dtype=float),
             sample_count=int(finite_difference_samples),
             workers=int(workers),
+            relative_step=1e-3,
         )
     else:
         write_json(ident_dir / "finite_difference_report.json", {"status": "not_run", "reason": "mock_safe_or_disabled"})
@@ -621,6 +640,7 @@ def run_finite_difference_identifiability(
     density_kg_m3: np.ndarray,
     sample_count: int = 24,
     workers: int = 4,
+    relative_step: float = 1e-3,
 ) -> dict[str, Any]:
     base = Path(root)
     ident_dir = base / "identifiability"
@@ -636,6 +656,7 @@ def run_finite_difference_identifiability(
             np.asarray(freq, dtype=float),
             float(density_kg_m3[sample_id]),
             int(workers),
+            rel_step=float(relative_step),
         )
         used_names = tuple(STIFFNESS_ORDER[param_id] for param_id in used_param_ids)
         c6_used = C6_FROM_C9[:, used_param_ids]
@@ -651,7 +672,7 @@ def run_finite_difference_identifiability(
     for target in sorted({row["target"] for row in rows}):
         target_rows = [row for row in rows if row["target"] == target]
         worst[target] = min(target_rows, key=lambda row: float(row.get("min_singular_value", 0.0)))
-    payload = {"status": "complete", "sample_count": int(len(indices)), "rows": rows, "worst_cases": worst}
+    payload = {"status": "complete", "sample_count": int(len(indices)), "relative_step": float(relative_step), "rows": rows, "worst_cases": worst}
     write_json(ident_dir / "finite_difference_report.json", payload)
     lines = ["# Phase5c Finite-Difference Identifiability", "", f"Representative samples: {len(indices)}", ""]
     for target, row in worst.items():
@@ -678,12 +699,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--density-kg-m3", type=float, default=1550.0)
     parser.add_argument("--checkpoint-every", type=int, default=10)
     parser.add_argument("--finite-difference-samples", type=int, default=24)
+    parser.add_argument("--run-finite-difference", action="store_true")
     parser.add_argument("--skip-finite-difference", action="store_true")
+    parser.add_argument("--no-finite-difference", action="store_true")
+    parser.add_argument("--rebuild-derived", action="store_true")
     return parser
 
 
 def main() -> None:
     args = build_arg_parser().parse_args()
+    if bool(args.run_finite_difference) and (bool(args.skip_finite_difference) or bool(args.no_finite_difference)):
+        raise SystemExit("--run-finite-difference conflicts with --skip-finite-difference/--no-finite-difference.")
     result = generate_single_layup_dataset(
         out_dir=args.out_dir,
         samples=args.samples,
@@ -700,8 +726,9 @@ def main() -> None:
         seed=args.seed,
         density_kg_m3=args.density_kg_m3,
         checkpoint_every=args.checkpoint_every,
-        run_finite_difference=not bool(args.skip_finite_difference),
+        run_finite_difference=bool(args.run_finite_difference),
         finite_difference_samples=args.finite_difference_samples,
+        rebuild_derived=bool(args.rebuild_derived),
     )
     print(json.dumps(json_ready(result), indent=2, ensure_ascii=False))
 

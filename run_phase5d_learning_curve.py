@@ -11,8 +11,6 @@ from typing import Any, Sequence
 import numpy as np
 
 from phase5d_single_layup_utils import (
-    PHASE5D_OUT_DIR,
-    PHASE5D_SPLIT_NAME,
     build_learning_curve_plan,
     load_phase5c_splits,
     make_stiffness_stratified_interpolation_split,
@@ -21,8 +19,9 @@ from phase5d_single_layup_utils import (
     write_csv,
     write_json,
 )
+from phase5d_validation_utils import VALIDATION_OUT_DIR, VALIDATION_SPLIT_NAME, phase5d_feature_stack
 from run_phase5_A0_only_training import fit_ridge, metrics_row, train_torch_model
-from run_phase5c_single_layup_training import load_phase5c_data, stack_feature_config
+from run_phase5c_single_layup_training import load_phase5c_data
 
 
 def _split_csv(value: str | Sequence[str]) -> list[str]:
@@ -75,14 +74,14 @@ def run_learning_curve(
         for name in ("random_70_15_15", PHASE5D_SPLIT_NAME, "stiffness_grouped_70_15_15")
         if name in splits
     }
-    inputs = ("raw_fourier_D_eff_anisotropy", "k_cp_cg_derivatives")
+    inputs = ("raw_fourier_no_D_eff", "raw_fourier_D_eff_anisotropy", "k_cp_cg_derivatives")
     plan = build_learning_curve_plan(train_sizes, models, inputs, selected_splits.keys())
     y = data.targets[target]
     order = data.target_orders[target]
     rows: list[dict[str, Any]] = []
     for item in plan:
         split = _subset_train(selected_splits[item["split"]], int(item["train_size"]))
-        x, fourier = stack_feature_config(data, item["input_config"])
+        x, fourier = phase5d_feature_stack(data.features, data.fourier, item["input_config"])
         started = time.time()
         print(f"[phase5d LC] {item}", flush=True)
         if item["model"].lower() == "ridge":
@@ -112,7 +111,7 @@ def run_learning_curve(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("outputs") / "phase5c_single_layup_A0_C9")
-    parser.add_argument("--out-dir", type=Path, default=PHASE5D_OUT_DIR)
+    parser.add_argument("--out-dir", type=Path, default=Path(VALIDATION_OUT_DIR))
     parser.add_argument("--train-sizes", default="500,1000,1500,2100")
     parser.add_argument("--models", default="ridge,A0PolarFourierNet")
     parser.add_argument("--target", default="full_C9")

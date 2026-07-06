@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from phase5d_single_layup_utils import (
-    PHASE5D_OUT_DIR,
     best_row,
     multi_layup_smoke_metadata,
     read_csv_rows,
@@ -15,6 +14,7 @@ from phase5d_single_layup_utils import (
     to_float,
     write_json,
 )
+from phase5d_validation_utils import VALIDATION_OUT_DIR
 
 
 def _pick_best(rows: list[dict[str, str]], metric: str) -> dict[str, str] | None:
@@ -51,8 +51,8 @@ def _target_parameterization_verdict(rows: list[dict[str, str]]) -> dict[str, An
     if not rows:
         return {"status": "missing"}
     direct = _pick_best([row for row in rows if row.get("parameterization") == "direct_C9"], "weak_r2")
-    combo = _pick_best([row for row in rows if row.get("parameterization") == "C9_plus_combinations"], "weak_r2")
-    hybrid = _pick_best([row for row in rows if row.get("parameterization", "").startswith("hybrid_physics_C9")], "weak_r2")
+    combo = _pick_best([row for row in rows if row.get("parameterization", "").startswith("C9_plus_combinations")], "weak_r2")
+    hybrid = _pick_best([row for row in rows if row.get("parameterization", "").startswith("C9_plus_D6_aux")], "weak_r2")
     direct_weak = to_float((direct or {}).get("weak_r2"), -1e9)
     best = max([row for row in (direct, combo, hybrid) if row], key=lambda row: to_float(row.get("weak_r2"), -1e9), default=None)
     return {
@@ -109,12 +109,16 @@ def _write_transfer_design(root: Path) -> dict[str, Any]:
     return payload
 
 
-def build_report(root: str | Path = PHASE5D_OUT_DIR) -> dict[str, Any]:
+def build_report(root: str | Path = VALIDATION_OUT_DIR) -> dict[str, Any]:
     base = Path(root)
     base.mkdir(parents=True, exist_ok=True)
-    split_report = read_json(base / "split_audit" / "split_audit_report.json")
+    code_audit = read_json(base / "code_output_audit.json")
+    d_eff_audit = read_json(base / "D_eff_audit_report.json")
+    split_report = read_json(base / "split_audit_report.json")
+    if not split_report:
+        split_report = read_json(base / "split_audit" / "split_audit_report.json")
     learning_rows = read_csv_rows(base / "learning_curve_results.csv")
-    c9_rows = read_csv_rows(base / "C9_model_summary.csv")
+    c9_rows = read_csv_rows(base / "C9_validation_summary.csv") or read_csv_rows(base / "C9_model_summary.csv")
     probe_rows = read_csv_rows(base / "single_target_probe_summary.csv")
     param_rows = read_csv_rows(base / "target_parameterization_results.csv")
     best_model = _pick_best(c9_rows, "weak_r2_mean") or _pick_best(c9_rows, "macro_r2_mean")
@@ -123,6 +127,8 @@ def build_report(root: str | Path = PHASE5D_OUT_DIR) -> dict[str, Any]:
     transfer = _write_transfer_design(base)
     payload: dict[str, Any] = {
         "root": str(base),
+        "code_output_audit": code_audit,
+        "D_eff_audit": d_eff_audit,
         "split_audit": split_report,
         "learning_curve": learning,
         "best_C9_model": best_model,
@@ -136,7 +142,10 @@ def build_report(root: str | Path = PHASE5D_OUT_DIR) -> dict[str, Any]:
         "",
         "## Summary",
         "",
-        f"- stiffness_grouped extreme OOD: {split_report.get('stiffness_grouped_is_extreme_ood', 'unknown')}",
+        f"- code feasible: {code_audit.get('code_feasible', 'unknown')}",
+        f"- D_eff potential leakage: {d_eff_audit.get('potential_leakage', 'unknown')}",
+        f"- D_eff full_C9 gain: {d_eff_audit.get('D_eff_full_C9_gain', 'unknown')}",
+        f"- stiffness_grouped extreme OOD: {(split_report.get('stiffness_grouped_70_15_15') or split_report).get('stiffness_grouped_is_extreme_ood', 'unknown')}",
         f"- learning curve recommends 10000: {learning.get('recommend_10000')}",
         f"- best C9 model row: `{best_model or 'not available'}`",
         f"- best single-target probe row: `{payload['single_target_probe_best'] or 'not available'}`",
