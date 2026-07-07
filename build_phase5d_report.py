@@ -166,7 +166,7 @@ def build_report(root: str | Path = VALIDATION_OUT_DIR) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=PHASE5D_OUT_DIR)
+    parser.add_argument("--root", type=Path, default=VALIDATION_OUT_DIR)
     args = parser.parse_args()
     payload = build_report(args.root)
     print(f"Phase5d report written to {Path(args.root) / 'phase5d_report.md'}")

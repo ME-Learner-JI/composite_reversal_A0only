@@ -38,11 +38,11 @@ def _int_csv(value: str | Sequence[int]) -> list[int]:
 
 def _ensure_splits(data, phase5d_root: Path) -> dict[str, dict[str, np.ndarray]]:
     splits = dict(data.splits)
-    split_path = phase5d_root / "split_audit" / "phase5d_splits.json"
+    split_path = phase5d_root / "splits" / "single_layup_splits_v2.json"
     if split_path.exists():
         splits.update(load_phase5c_splits(split_path))
-    if PHASE5D_SPLIT_NAME not in splits:
-        splits[PHASE5D_SPLIT_NAME] = make_stiffness_stratified_interpolation_split(data.targets["full_C9"])
+    if VALIDATION_SPLIT_NAME not in splits:
+        splits[VALIDATION_SPLIT_NAME] = make_stiffness_stratified_interpolation_split(data.targets["full_C9"])
     return splits
 
 
@@ -71,7 +71,7 @@ def run_learning_curve(
     splits = _ensure_splits(data, out)
     selected_splits = {
         name: splits[name]
-        for name in ("random_70_15_15", PHASE5D_SPLIT_NAME, "stiffness_grouped_70_15_15")
+        for name in ("random_70_15_15", VALIDATION_SPLIT_NAME, "stiffness_grouped_70_15_15")
         if name in splits
     }
     inputs = ("raw_fourier_no_D_eff", "raw_fourier_D_eff_anisotropy", "k_cp_cg_derivatives")
